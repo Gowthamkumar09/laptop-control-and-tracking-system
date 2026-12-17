@@ -28,3 +28,8 @@ A Python-based remote laptop management system built with Flask that enables sec
 ## Project Outcome
 
 Developed a practical remote device management solution while gaining hands-on experience in web development, automation, networking, system administration, and Python programming. AI-assisted tools were used for development support, debugging, and learning purposes.
+
+
+## Configuration
+
+The app reads login and email settings from environment variables. See [weblinking/.env.example](weblinking/.env.example) for the variable names; put real values in your local environment and never commit them. Set `LAPTOP_CONTROL_USERNAME` and `LAPTOP_CONTROL_PASSWORD` before using the app. Email notifications are optional and need `EMAIL_SENDER`, `EMAIL_PASSWORD`, and `EMAIL_RECEIVER`.
