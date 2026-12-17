@@ -1,5 +1,6 @@
 from flask import Flask, render_template, request, Response, send_file
 import pyautogui
+import hmac
 import os
 import platform
 import psutil
@@ -20,12 +21,12 @@ from email.mime.text import MIMEText
 app = Flask(__name__)
 
 # ================= CONFIG =================
-USERNAME = "admin"
-PASSWORD = "1234"   # CHANGE THIS
+USERNAME = os.getenv("LAPTOP_CONTROL_USERNAME", "")
+PASSWORD = os.getenv("LAPTOP_CONTROL_PASSWORD", "")
 
-EMAIL_SENDER = "pittu.gowthamkumar@gmail.com"
-EMAIL_PASSWORD = "kxlwntxqfjqjzciz"   # Gmail App Password
-EMAIL_RECEIVER = "pittu.gowthamkumar@gmail.com"
+EMAIL_SENDER = os.getenv("EMAIL_SENDER", "")
+EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
+EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER", "")
 
 SCREENSHOT_FOLDER = "screenshots"
 os.makedirs(SCREENSHOT_FOLDER, exist_ok=True)
@@ -34,7 +35,7 @@ PUBLIC_URL = None
 
 # ================= AUTH =================
 def check_auth(username, password):
-    return username == USERNAME and password == PASSWORD
+    return bool(USERNAME and PASSWORD) and hmac.compare_digest(username, USERNAME) and hmac.compare_digest(password, PASSWORD)
 
 def authenticate():
     return Response("Login Required", 401,
@@ -51,6 +52,9 @@ def requires_auth(f):
 
 # ================= EMAIL =================
 def send_email(link):
+    if not (EMAIL_SENDER and EMAIL_PASSWORD and EMAIL_RECEIVER):
+        print("Email settings are not configured.")
+        return
     try:
         msg = MIMEText(f"Your laptop control link:\n\n{link}")
         msg["Subject"] = "🌍 Remote Control Link"
