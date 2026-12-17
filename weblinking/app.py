@@ -1,191 +1,226 @@
-from flask import Flask, render_template, request, Response, send_file
+from flask import Flask, render_template, Response, send_file, jsonify
 import pyautogui
-import hmac
-import os
-import platform
 import psutil
+import platform
 import datetime
-from functools import wraps
-from pyngrok import ngrok
-
-# LIVE VIEW
+import os
+import subprocess
+import uuid
 import cv2
 import numpy as np
 import mss
 
-# EMAIL
-import smtplib
-from email.mime.text import MIMEText
-
 # ================= APP =================
+
 app = Flask(__name__)
-
-# ================= CONFIG =================
-USERNAME = os.getenv("LAPTOP_CONTROL_USERNAME", "")
-PASSWORD = os.getenv("LAPTOP_CONTROL_PASSWORD", "")
-
-EMAIL_SENDER = os.getenv("EMAIL_SENDER", "")
-EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
-EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER", "")
 
 SCREENSHOT_FOLDER = "screenshots"
 os.makedirs(SCREENSHOT_FOLDER, exist_ok=True)
 
-PUBLIC_URL = None
-
-# ================= AUTH =================
-def check_auth(username, password):
-    return bool(USERNAME and PASSWORD) and hmac.compare_digest(username, USERNAME) and hmac.compare_digest(password, PASSWORD)
-
-def authenticate():
-    return Response("Login Required", 401,
-                    {"WWW-Authenticate": 'Basic realm="Login Required"'})
-
-def requires_auth(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        auth = request.authorization
-        if not auth or not check_auth(auth.username, auth.password):
-            return authenticate()
-        return f(*args, **kwargs)
-    return decorated
-
-# ================= EMAIL =================
-def send_email(link):
-    if not (EMAIL_SENDER and EMAIL_PASSWORD and EMAIL_RECEIVER):
-        print("Email settings are not configured.")
-        return
-    try:
-        msg = MIMEText(f"Your laptop control link:\n\n{link}")
-        msg["Subject"] = "🌍 Remote Control Link"
-        msg["From"] = EMAIL_SENDER
-        msg["To"] = EMAIL_RECEIVER
-
-        server = smtplib.SMTP("smtp.gmail.com", 587)
-        server.starttls()
-        server.login(EMAIL_SENDER, EMAIL_PASSWORD)
-        server.send_message(msg)
-        server.quit()
-
-        print("✅ Email sent")
-
-    except Exception as e:
-        print("❌ Email error:", e)
-
-# ================= NGROK =================
-def start_ngrok():
-    global PUBLIC_URL
-    tunnel = ngrok.connect(5000)
-    PUBLIC_URL = tunnel.public_url
-
-    print("🌍 Public URL:", PUBLIC_URL)
-
-    # SEND MAIL
-    send_email(PUBLIC_URL)
 
 # ================= LIVE SCREEN =================
+
 def generate_screen():
-    with mss.mss() as sct:
-        monitor = sct.monitors[1]
+    with mss.mss() as screen_capture:
+
+        if len(screen_capture.monitors) < 2:
+            return
+
+        monitor = screen_capture.monitors[1]
 
         while True:
-            img = np.array(sct.grab(monitor))
-            frame = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+            image = np.array(screen_capture.grab(monitor))
+            frame = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
 
-            _, buffer = cv2.imencode('.jpg', frame)
-            frame = buffer.tobytes()
+            success, buffer = cv2.imencode(
+                ".jpg",
+                frame,
+                [cv2.IMWRITE_JPEG_QUALITY, 75]
+            )
 
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
+            if not success:
+                continue
 
-# ================= ROUTES =================
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n"
+                + buffer.tobytes()
+                + b"\r\n"
+            )
+
+
+# ================= HOME =================
 
 @app.route("/")
-@requires_auth
 def home():
     return render_template("index.html")
 
+
+# ================= LIVE VIEW =================
+
 @app.route("/live")
-@requires_auth
 def live():
-    return Response(generate_screen(),
-                    mimetype='multipart/x-mixed-replace; boundary=frame')
+    return Response(
+        generate_screen(),
+        mimetype="multipart/x-mixed-replace; boundary=frame"
+    )
+
+
+# ================= SCREENSHOT =================
 
 @app.route("/screenshot", methods=["POST"])
-@requires_auth
 def screenshot():
-    now = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = f"{SCREENSHOT_FOLDER}/shot_{now}.png"
+
+    filename = (
+        "shot_"
+        + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        + ".png"
+    )
+
+    path = os.path.join(SCREENSHOT_FOLDER, filename)
+
     pyautogui.screenshot(path)
-    return "✅ Screenshot saved"
+
+    return jsonify({
+        "success": True,
+        "message": "Screenshot saved",
+        "filename": filename
+    })
+
 
 @app.route("/view_screenshot")
-@requires_auth
 def view_screenshot():
-    files = os.listdir(SCREENSHOT_FOLDER)
+
+    files = [
+        f for f in os.listdir(SCREENSHOT_FOLDER)
+        if f.lower().endswith(".png")
+    ]
+
     if not files:
-        return "No screenshots"
-    latest = sorted(files)[-1]
-    return send_file(os.path.join(SCREENSHOT_FOLDER, latest))
+        return "No screenshots available", 404
+
+    latest = max(
+        files,
+        key=lambda f: os.path.getmtime(
+            os.path.join(SCREENSHOT_FOLDER, f)
+        )
+    )
+
+    return send_file(
+        os.path.join(SCREENSHOT_FOLDER, latest)
+    )
+
+
+# ================= SYSTEM STATUS =================
 
 @app.route("/status")
-@requires_auth
 def status():
+
     battery = psutil.sensors_battery()
-    uptime = datetime.datetime.now() - datetime.datetime.fromtimestamp(psutil.boot_time())
 
-    return f"""
-    CPU: {psutil.cpu_percent()}% <br>
-    RAM: {psutil.virtual_memory().percent}% <br>
-    Battery: {battery.percent if battery else 'N/A'}% <br>
-    Uptime: {str(uptime).split('.')[0]}
-    """
+    uptime = (
+        datetime.datetime.now()
+        - datetime.datetime.fromtimestamp(psutil.boot_time())
+    )
 
-# ================= POWER =================
+    return jsonify({
+        "cpu": psutil.cpu_percent(interval=0.5),
+        "ram": psutil.virtual_memory().percent,
+        "battery": battery.percent if battery else None,
+        "uptime": str(uptime).split(".")[0],
+        "platform": platform.system()
+    })
+
+
+# ================= POWER FUNCTIONS =================
+
+def run_windows_command(command):
+
+    if platform.system() != "Windows":
+        return jsonify({
+            "success": False,
+            "message": "This operation is supported only on Windows."
+        }), 400
+
+    try:
+        subprocess.Popen(
+            command,
+            shell=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+
+        return jsonify({
+            "success": True,
+            "message": "Command started successfully"
+        })
+
+    except OSError as error:
+        return jsonify({
+            "success": False,
+            "message": str(error)
+        }), 500
+
 
 @app.route("/shutdown", methods=["POST"])
-@requires_auth
 def shutdown():
-    if platform.system() == "Windows":
-        os.system("shutdown /s /t 5")
-    return "Shutdown started"
+    return run_windows_command([
+        "shutdown", "/s", "/t", "5"
+    ])
+
 
 @app.route("/restart", methods=["POST"])
-@requires_auth
 def restart():
-    if platform.system() == "Windows":
-        os.system("shutdown /r /t 5")
-    return "Restart started"
+    return run_windows_command([
+        "shutdown", "/r", "/t", "5"
+    ])
+
 
 @app.route("/sleep", methods=["POST"])
-@requires_auth
 def sleep():
-    if platform.system() == "Windows":
-        os.system("rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
-    return "Sleep triggered"
+    return run_windows_command([
+        "rundll32.exe",
+        "powrprof.dll,SetSuspendState",
+        "0", "1", "0"
+    ])
+
 
 @app.route("/hibernate", methods=["POST"])
-@requires_auth
 def hibernate():
-    if platform.system() == "Windows":
-        os.system("shutdown /h")
-    return "Hibernate started"
+    return run_windows_command([
+        "shutdown", "/h"
+    ])
+
 
 @app.route("/lock", methods=["POST"])
-@requires_auth
 def lock():
-    if platform.system() == "Windows":
-        os.system("rundll32.exe user32.dll,LockWorkStation")
-    return "Locked"
+    return run_windows_command([
+        "rundll32.exe",
+        "user32.dll,LockWorkStation"
+    ])
+
 
 @app.route("/logout_user", methods=["POST"])
-@requires_auth
 def logout_user():
-    if platform.system() == "Windows":
-        os.system("shutdown -l")
-    return "Logged out"
+    return run_windows_command([
+        "shutdown", "/l"
+    ])
+
 
 # ================= MAIN =================
+
 if __name__ == "__main__":
-    start_ngrok()
-    app.run(host="0.0.0.0", port=5000)
+
+    print("\n================================")
+    print(" LAPTOP CONTROL SERVER")
+    print("================================")
+    print("Local URL: http://127.0.0.1:5000")
+    print("Press CTRL+C to stop")
+    print("================================\n")
+
+    app.run(
+        host="127.0.0.1",
+        port=5000,
+        debug=False,
+        threaded=True
+    )
