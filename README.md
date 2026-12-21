@@ -1,3 +1,5 @@
+> ⚠️ **Old version — no longer maintained.** The current version is **[Nexora-control-with-ai-bot](https://github.com/Gowthamkumar09/Nexora-control-with-ai-bot)**. This repo is kept for history only.
+
 # Remote Laptop Control and Tracking System
 
 A Python-based remote laptop management system built with Flask that enables secure control and monitoring of a laptop from a smartphone or any web browser. The application provides live screen viewing, remote power management, screenshot capture, system monitoring, and secure remote access through ngrok.
